@@ -55,11 +55,6 @@ pip install -r requirements-runtime.txt
 - 如果你处在容器里，优先保留 `opencv-python-headless`，不要再额外装 `opencv-python`
 - `PaddleVideo` 原始 `requirements.txt` 里有 `av==8.0.3`、`decord`、`scipy` 等，但这条启动链路里并不需要把整个上游依赖全部装满
 
-如果你的环境没把项目根目录放进模块搜索路径，请执行：
-
-```bash
-export PYTHONPATH=/app:$PYTHONPATH
-```
 
 ### 1.4 放置模型文件
 
@@ -67,27 +62,27 @@ export PYTHONPATH=/app:$PYTHONPATH
 
 | 模块 | 路径 |
 | --- | --- |
-| YOLO 权重 | `/app/app_test/checkpoints/yolo11s.pt` |
-| 行为识别模型 | `/app/app_test/PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdmodel` |
-| 行为识别参数 | `/app/app_test/PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdiparams` |
-| 行为识别配置 | `/app/app_test/PaddleVideo/configs/recognition/pptsm/v2/pptsm_lcnet_k400_8frames_uniform.yaml` |
+| YOLO 权重 | `take_detect/checkpoints/yolo11s.pt` |
+| 行为识别模型 | `take_detect/PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdmodel` |
+| 行为识别参数 | `take_detect/PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdiparams` |
+| 行为识别配置 | `take_detect/PaddleVideo/configs/recognition/pptsm/v2/pptsm_lcnet_k400_8frames_uniform.yaml` |
 
 说明：
 
 - `main.py` 里 YOLO 默认读取的是 `./checkpoints/yolo11s.pt`
 - 行为识别模型必须同时有 `.pdmodel` 和 `.pdiparams`
-- 启动前请保持在 `/app/app_test` 目录下执行，否则相对路径会失效
+- 启动前请保持在 `take_detect` 目录下执行，否则相对路径会失效
 
 ### 1.5 配置文件
 
-检查 `/app/app_test/config.yaml`：
+检查 `take_detect/config.yaml`：
 
 - `detection.face_detection.model_file` 指向 `./checkpoints/yolo11s.pt`
 - `detection.behavior_detection.model_file` 指向 `PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdmodel`
 - `detection.behavior_detection.params_file` 指向 `PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdiparams`
 - `detection.behavior_detection.config_file` 指向 `PaddleVideo/configs/recognition/pptsm/v2/pptsm_lcnet_k400_8frames_uniform.yaml`
-- `api_server.port` 默认是 `5030`
-- `api_endpoint` 默认指向 `http://127.0.0.1:17024/api/cwms/person/detected`
+- `api_server.port` 默认是 `7030`
+- `api_endpoint` 默认指向 `http://127.0.0.1:5024/api/cwms/person/detected`
 
 注意：
 
@@ -103,16 +98,16 @@ export PYTHONPATH=/app:$PYTHONPATH
 先启动回调测试服务：
 
 ```bash
-cd /app/app_test
+cd take_detect
 python test.py
 ```
 
-默认监听 `127.0.0.1:17024`。
+默认监听 `127.0.0.1:5024`。
 
 ### 2.2 启动主程序
 
 ```bash
-cd /app/app_test
+cd take_detect
 python main.py
 ```
 
@@ -121,7 +116,7 @@ python main.py
 查看状态接口：
 
 ```bash
-curl http://127.0.0.1:5030/behavior_detect/status
+curl http://127.0.0.1:7030/behavior_detect/status
 ```
 
 正常情况下会返回 `code: 200`。如果还没下发摄像头配置，`cameras` 可能为空，这是正常的。
@@ -131,7 +126,7 @@ curl http://127.0.0.1:5030/behavior_detect/status
 使用下面的 JSON：
 
 ```bash
-curl -X POST "http://127.0.0.1:5030/behavior_detect/confi" \
+curl -X POST "http://127.0.0.1:7030/behavior_detect/confi" \
   -H "Content-Type: application/json" \
   -d '{
     "camera": {
@@ -157,7 +152,7 @@ curl -X POST "http://127.0.0.1:5030/behavior_detect/confi" \
 查看本地回调服务是否收到数据：
 
 ```bash
-curl http://127.0.0.1:17024/api/detection_records
+curl http://127.0.0.1:5024/api/detection_records
 ```
 
 只要 `main.py` 成功接收配置并开始拉流，就算部署成功；是否有人体不影响“启动成功”的判定。
@@ -169,7 +164,7 @@ curl http://127.0.0.1:17024/api/detection_records
   - 如果当前装的是 `opencv-python`，请切换到 `opencv-python-headless`
 - `ModuleNotFoundError: pandas`
   - 说明只装了 `main.py` 直接用到的包，没装 `PaddleVideo/tools/utils.py` 间接依赖
-  - 运行 `pip install -r /app/app_test/requirements-runtime.txt`
+  - 运行 `pip install -r take_detect/requirements-runtime.txt`
 - `ModuleNotFoundError: decord / Pillow / scipy / tqdm`
   - 同上，属于 `PaddleVideo` 推理链路的间接依赖
 
