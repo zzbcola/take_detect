@@ -34,7 +34,7 @@ save:
   behavior_video: './output/behavior_detect_video' # 保存行为视频的路径
 
 api_server:
-  port: 5030
+  port: 5006
 
 
-api_endpoint: "http://127.0.0.1:17024/api/cwms/person/detected" # 检测到取物行为时发送信息的地址
+api_endpoint: "http://127.0.0.1:5024/api/cwms/person/detected" # 检测到取物行为时发送信息的地址
