@@ -1,0 +1,40 @@
+camera:
+  [
+    {
+      "camera_id": 0,
+      "camera_name": "Camera_middle",
+      "camera_url": "rtsp://admin:KaiTong666@173.16.26.70/cam/realmonitor?channel=1&subtype=0&proto=Private3"
+    },
+    {
+      "camera_id": 1,
+      "camera_name": "Camera_left",
+      "camera_url": "rtsp://admin:KaiTong666@173.16.26.68/cam/realmonitor?channel=1&subtype=0&proto=Private3"
+    },
+    {
+      "camera_id": 2,
+      "camera_name": "Camera_right",
+      "camera_url": "rtsp://admin:KaiTong666@173.16.26.69/cam/realmonitor?channel=1&subtype=0&proto=Private3"
+    }
+  ]
+
+detection:
+  face_detection:
+    model_file: './checkpoints/yolo11s.pt'
+    person_detection_interval_default: 
+  behavior_detection:
+    model_file: 'PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdmodel'
+    params_file: 'PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdiparams'
+    config_file: 'PaddleVideo/configs/recognition/pptsm/v2/pptsm_lcnet_k400_8frames_uniform.yaml'
+    frames_per_second: 25
+
+seconds_to_capture: 5 # 捕捉视频的时间长度（秒）
+
+save:
+  preson_image: # 保存人脸图片的路径
+  behavior_video: './output/behavior_detect_video' # 保存行为视频的路径
+
+api_server:
+  port: 5030
+
+
+api_endpoint: "http://127.0.0.1:17024/api/cwms/person/detected" # 检测到取物行为时发送信息的地址
