@@ -1,0 +1,14 @@
+# Runtime dependencies for app_test/main.py
+# Install paddlepaddle and ultralytics separately because their wheels are platform-specific.
+
+numpy
+pandas
+tqdm
+PyYAML
+flask
+requests
+Pillow
+scipy
+scikit-image
+decord==0.4.2
+opencv-python-headless==4.10.0.84

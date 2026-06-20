@@ -1,226 +1,236 @@
 # 行人行为检测项目部署文档
 
-本项目用于拉取摄像头 RTSP 视频流，先做人形/行人检测，再调用 PaddleVideo 的行为识别模型完成取物行为判断，最后把结果回调到指定接口。程序入口是 `main.py`。
+本项目入口是 `main.py`。它的运行链路是：
 
-运行流程可以概括为：
+`main.py -> 读取 config.yaml -> 加载 YOLO + PaddleVideo 推理模型 -> 启动 Flask API -> 接收摄像头配置 -> 拉流 / 检测 / 回调`
 
-`main.py -> 读取 config.yaml -> 加载 YOLO + PaddleVideo 模型 -> 启动 Flask API -> 接收摄像头配置 -> 拉流/检测/回调`
+本文档只覆盖“启动检测服务”所需的最小部署步骤，不包含训练、导出等功能。
 
 ## 1. 部署步骤
 
-### 1.1 创建运行环境
+### 1.1 创建环境
 
-建议使用 Linux + Python 3.10 环境部署。
+建议使用 Linux + Python 3.10。
 
 ```bash
-conda create -n take_detect python=3.10 -y
-conda activate take_detect
+conda create -n test_take python=3.10 -y
+conda activate test_take
 python -m pip install -U pip setuptools wheel
 ```
 
-如果你不使用 Conda，也可以用 `venv`，但必须确保 `python`、`pip` 和 OpenCV / PaddlePaddle 版本兼容。
+### 1.2 安装系统依赖
 
-### 1.2 安装依赖
+如果你在容器或精简系统里运行，先安装 OpenCV 运行时依赖，否则会报：
 
-先安装 PaddlePaddle。CPU/GPU 版本请按飞桨官方文档选择与你机器匹配的安装包。
+`ImportError: libGL.so.1: cannot open shared object file`
+
+Ubuntu / Debian：
 
 ```bash
-# CPU 版本示例
+apt-get update
+apt-get install -y libgl1 libglib2.0-0
+```
+
+如果你用的是桌面环境，也可以安装：
+
+```bash
+apt-get install -y libopencv-dev
+```
+
+容器环境优先使用 `opencv-python-headless`，不要同时装 `opencv-python` 和 `opencv-python-headless`。如果你已经被 `libGL.so.1` 卡住，直接切到 headless 版本最稳。
+
+### 1.3 安装 Python 依赖
+
+先装 PaddlePaddle，再装项目运行时依赖。
+
+```bash
 pip install paddlepaddle
-
-# GPU 版本请按 CUDA 版本选择 paddlepaddle-gpu
-```
-
-然后安装项目依赖。实际测试中，本项目运行时使用稳定版 `ultralytics` 即可，不建议直接安装仓库里的 `ultralytics_pro` editable 版本；PaddleVideo 侧只补充当前流程真正需要的推理依赖。
-
-```bash
-cd /app
 pip install ultralytics
-pip install flask requests decord==0.4.2 scikit-image
+pip install -r requirements-runtime.txt
 ```
 
-如果你的环境没有把项目根目录加入 `PYTHONPATH`，请始终在 `/app` 根目录启动程序，或者显式设置：
+说明：
+
+- `requirements-runtime.txt` 里包含 `pandas`、`tqdm`、`PyYAML`、`flask`、`requests`、`Pillow`、`scipy`、`scikit-image`、`decord`、`opencv-python-headless`
+- 如果你处在容器里，优先保留 `opencv-python-headless`，不要再额外装 `opencv-python`
+- `PaddleVideo` 原始 `requirements.txt` 里有 `av==8.0.3`、`decord`、`scipy` 等，但这条启动链路里并不需要把整个上游依赖全部装满
+
+如果你的环境没把项目根目录放进模块搜索路径，请执行：
 
 ```bash
 export PYTHONPATH=/app:$PYTHONPATH
 ```
 
-### 1.3 放置模型文件
+### 1.4 放置模型文件
 
-当前代码默认读取下面这些路径，请保持目录结构不变，或者同步修改 `config.yaml`。
+当前代码实际会读取下面这些路径：
 
-| 模块 | 默认路径 | 说明 |
-| --- | --- | --- |
-| YOLO 人体检测模型 | `./ultralytics_pro/checkpoints/yolo11s.pt` | `model_loader.py` 直接读取 |
-| 行为识别模型文件 | `PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdmodel` | Paddle Inference 模型 |
-| 行为识别参数文件 | `PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdiparams` | Paddle Inference 参数 |
-| 行为识别配置文件 | `PaddleVideo/configs/recognition/pptsm/v2/pptsm_lcnet_k400_8frames_uniform.yaml` | 行为识别预处理与网络配置 |
+| 模块 | 路径 |
+| --- | --- |
+| YOLO 权重 | `/app/app_test/checkpoints/yolo11s.pt` |
+| 行为识别模型 | `/app/app_test/PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdmodel` |
+| 行为识别参数 | `/app/app_test/PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdiparams` |
+| 行为识别配置 | `/app/app_test/PaddleVideo/configs/recognition/pptsm/v2/pptsm_lcnet_k400_8frames_uniform.yaml` |
 
-补充说明：
+说明：
 
-- 当前 `config.yaml` 里 `detection.face_detection.model_file` 和 `detection.behavior_detection.*` 必须都能找到，否则 `main.py` 会在模型初始化阶段退出。
-- `PaddleVideo/output/ppTSMv2_4_22/` 这组文件是当前默认使用的行为识别模型。
-- 仓库根目录下还有 `./checkpoints/yolo11s.pt` 和 `./checkpoints/yolo11l.pt` 备用权重，但默认配置并没有指向它们。
+- `main.py` 里 YOLO 默认读取的是 `./checkpoints/yolo11s.pt`
+- 行为识别模型必须同时有 `.pdmodel` 和 `.pdiparams`
+- 启动前请保持在 `/app/app_test` 目录下执行，否则相对路径会失效
 
-### 1.4 修改配置文件
+### 1.5 配置文件
 
-启动前请检查根目录 `config.yaml`：
+检查 `/app/app_test/config.yaml`：
 
-- `detection.face_detection.model_file` 指向可用的 YOLO 权重。
-- `detection.behavior_detection.model_file` 和 `params_file` 指向可用的 Paddle 模型文件。
-- `detection.behavior_detection.config_file` 指向对应的 PaddleVideo 配置。
-- `api_server.port` 是本服务监听端口，默认 `7023`。
-- `api_endpoint` 是检测结果回调地址，默认指向本地测试服务 `http://127.0.0.1:7024/api/cwms/person/detected`。
-- 如果 `7023` 已经被其他进程占用，请先把这里改成一个空闲端口，再启动 `main.py`，后续 `curl` 也要同步改成相同端口。
+- `detection.face_detection.model_file` 指向 `./checkpoints/yolo11s.pt`
+- `detection.behavior_detection.model_file` 指向 `PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdmodel`
+- `detection.behavior_detection.params_file` 指向 `PaddleVideo/output/ppTSMv2_4_22/ppTSMv2.pdiparams`
+- `detection.behavior_detection.config_file` 指向 `PaddleVideo/configs/recognition/pptsm/v2/pptsm_lcnet_k400_8frames_uniform.yaml`
+- `api_server.port` 默认是 `5030`
+- `api_endpoint` 默认指向 `http://127.0.0.1:17024/api/cwms/person/detected`
 
 注意：
 
-> 当前代码不会把 `config.yaml` 里的 `camera` 列表自动当作运行配置使用。摄像头需要在服务启动后，通过接口 `/behavior_detect/confi` 以 JSON 方式下发。
-
-补充说明：
-
-- `PaddleVideo/requirements.txt` 里的 `av==8.0.3` 在 Python 3.10 环境里可能会走源码编译并失败，而当前这条启动链路并不依赖它，所以可以直接跳过。
-- 启动时如果看到 `No module named 'av'`、`paddlenlp`、`SimpleITK`、`lmdb` 或 `ppdet` 的 warning，可以忽略，它们对应的是未使用到的 PaddleVideo 其他模型分支。
-
-如果你使用自己的回调服务，请把 `api_endpoint` 改成你的服务地址。修改后需要重启 `main.py`。
+- `main.py` 不会自动读取 `config.yaml` 里的 `camera` 列表作为实际运行配置
+- 摄像头需要在服务启动后，通过 `/behavior_detect/confi` 接口下发
+- 接口路径拼写就是 `confi`，不是 `config`
+- 启动时如果看到 `av`、`paddlenlp`、`SimpleITK`、`lmdb`、`ppdet`、`moviepy`、`imageio`、`matplotlib`、`paddleslim`、`ffmpeg-python` 或 `nvidia.dali` 的警告，一般可以忽略，它们属于上游 PaddleVideo 的其他模型或训练分支，不是当前启动链路的必需项
 
 ## 2. 启动与验证
 
 ### 2.1 启动本地回调测试服务
 
-`test.py` 是本地回调模拟服务，用来验证检测结果是否成功上报。默认监听 `7024` 端口。
+先启动回调测试服务：
 
 ```bash
-cd /app
+cd /app/app_test
 python test.py
 ```
+
+默认监听 `127.0.0.1:17024`。
 
 ### 2.2 启动主程序
 
 ```bash
-cd /app
+cd /app/app_test
 python main.py
 ```
 
-程序启动后会：
+### 2.3 检查是否启动成功
 
-1. 读取 `config.yaml`
-2. 加载 YOLO 人体检测模型
-3. 加载 PaddleVideo 行为识别模型
-4. 启动 Flask 服务，默认监听 `7023`
-
-如果要显式使用 GPU，可通过 `behavior_detect.py` 的参数入口传递 `--use_gpu true` 等参数，但请注意当前代码里 YOLO 人体检测仍默认走 CPU。
-如果你在第 1 步修改了 `api_server.port`，这里的状态接口和后续 `curl` 也要使用同一个端口。
-
-### 2.3 检查服务是否启动成功
-
-先访问状态接口：
+查看状态接口：
 
 ```bash
-curl http://127.0.0.1:7023/behavior_detect/status
+curl http://127.0.0.1:5030/behavior_detect/status
 ```
 
-成功时应返回 `code: 200`，并且 `configuration_loaded` 为 `true`。此时如果还没有下发摄像头配置，`cameras` 可能是空的，这是正常现象。
+正常情况下会返回 `code: 200`。如果还没下发摄像头配置，`cameras` 可能为空，这是正常的。
 
 ### 2.4 下发摄像头配置并启动检测
 
-配置接口是 `/behavior_detect/confi`，注意代码里就是这个拼写。
-
-接口要求：
-
-- `camera` 必须是字典，不是列表
-- 每个摄像头至少包含 `ip`、`rtsp_path`、`cameraIndexCode`
-- `detection` 必须包含 `interval` 和 `open_or_close`
-
-示例：
+使用下面的 JSON：
 
 ```bash
-curl -X POST "http://127.0.0.1:7023/behavior_detect/confi" \
+curl -X POST "http://127.0.0.1:5030/behavior_detect/confi" \
   -H "Content-Type: application/json" \
   -d '{
     "camera": {
-      "cam01": {
-        "ip": "192.168.1.10",
-        "rtsp_path": "cam/realmonitor?channel=1&subtype=0&proto=Private3",
-        "cameraIndexCode": "CAM001",
+      "cam1": {
+        "ip": "173.16.26.70",
         "user": "admin",
-        "password": "123456"
+        "password": "KaiTong666",
+        "rtsp_path": "cam/realmonitor?channel=1&subtype=0&proto=Private3123",
+        "cameraIndexCode": "12345678"
       }
     },
     "detection": {
       "interval": 10,
-      "open_or_close": 1,
-      "seconds_to_capture": 5
+      "open_or_close": 1
     }
   }'
 ```
 
-说明：
+成功后，主程序会开始拉流并进入检测流程。
 
-- `rtsp_path` 不要再写 `rtsp://` 前缀，程序会自动拼接。
-- 建议填写有效的 `user` 和 `password`，因为当前实现会统一生成 `rtsp://{user}:{password}@{ip}/{rtsp_path}`。
-- `interval` 是人体检测间隔，单位秒。
-- `seconds_to_capture` 是检测到人之后抓取行为分析视频的时长，单位秒，可选，未传则走默认值。
+### 2.5 验证回调
 
-### 2.5 验证检测链路
-
-如果配置下发成功，`/behavior_detect/status` 会显示摄像头状态，通常会看到：
-
-- `status` 从 `initializing` 变为 `running`
-- `detect_enabled` 为 `true`
-- `processing_info` 中出现对应摄像头的处理状态
-
-如果使用本地 `test.py` 作为回调服务，可以再查看收到的检测记录：
+查看本地回调服务是否收到数据：
 
 ```bash
-curl http://127.0.0.1:7024/api/detection_records
+curl http://127.0.0.1:17024/api/detection_records
 ```
 
-当程序检测到目标行为时，会向 `api_endpoint` 发送 POST 请求。回调服务需要返回类似下面的 JSON：
+只要 `main.py` 成功接收配置并开始拉流，就算部署成功；是否有人体不影响“启动成功”的判定。
 
-```json
-{"resp_code": 0, "resp_msg": "检测信息接收成功"}
-```
+### 2.6 常见报错
 
-如果返回非 0，程序会把该条记录放入重试队列，稍后自动重发。
-
-### 2.6 停止程序
-
-直接在终端按 `Ctrl+C` 即可。主线程会尝试优雅关闭拉流线程、处理线程和 Flask 服务。
+- `ImportError: libGL.so.1`
+  - 安装 `libgl1 libglib2.0-0`
+  - 如果当前装的是 `opencv-python`，请切换到 `opencv-python-headless`
+- `ModuleNotFoundError: pandas`
+  - 说明只装了 `main.py` 直接用到的包，没装 `PaddleVideo/tools/utils.py` 间接依赖
+  - 运行 `pip install -r /app/app_test/requirements-runtime.txt`
+- `ModuleNotFoundError: decord / Pillow / scipy / tqdm`
+  - 同上，属于 `PaddleVideo` 推理链路的间接依赖
 
 ## 3. 程序结构
 
-核心数据流：
+### 3.1 核心文件
 
-`RTSP 拉流 -> 视频帧队列 -> 人体检测 -> 行为识别 -> 回调上报`
-
-项目根目录下和部署相关的关键文件如下：
-
-| 路径 | 作用 |
+| 文件 | 作用 |
 | --- | --- |
-| `main.py` | 程序入口，负责加载配置、初始化模型、启动 Flask 和后台线程 |
-| `config_loader.py` | 读取 `config.yaml` 并写入全局配置 |
-| `model_loader.py` | 加载 YOLO 人体检测模型和 PaddleVideo 行为识别推理器 |
-| `api_server.py` | Flask 接口，提供状态查询和摄像头配置下发 |
-| `video_streamer.py` | 负责 RTSP 拉流，把帧放入全局队列 |
-| `processing_pipeline.py` | 从队列取帧，做人形检测、行为识别和结果上报 |
-| `behavior_detect.py` | 行为识别前处理、推理和人体检测封装 |
-| `utils.py` | 回调发送、失败重试、视频保存等辅助函数 |
-| `shared_state.py` | 全局共享状态、队列、线程引用和状态字典 |
-| `config.yaml` | 启动配置，主要包含模型路径、端口和回调地址 |
-| `test.py` | 本地回调测试服务，用于验证行为检测结果上报 |
-| `checkpoints/` | YOLO 权重备份目录 |
-| `ultralytics_pro/` | 本地 `ultralytics` 源码与权重目录，当前部署建议以 pip 安装的 `ultralytics` 为准 |
-| `PaddleVideo/` | PaddleVideo 推理代码、配置和行为识别模型目录 |
+| `main.py` | 主入口，加载配置、初始化模型、启动 API |
+| `config_loader.py` | 读取 `config.yaml` |
+| `model_loader.py` | 加载 YOLO 和 PaddleVideo 推理模型 |
+| `api_server.py` | 提供状态查询和摄像头配置接口 |
+| `video_streamer.py` | 拉取 RTSP 视频流 |
+| `processing_pipeline.py` | 人体检测、行为识别、回调发送 |
+| `behavior_detect.py` | YOLO 检测和行为识别前处理 |
+| `utils.py` | 回调、重试、保存视频等工具函数 |
+| `shared_state.py` | 全局状态、队列、线程引用 |
+| `test.py` | 回调测试服务 |
 
-`PaddleVideo/` 下和本项目最相关的是：
+### 3.2 依赖目录
 
-- `PaddleVideo/tools/predict.py`：创建 Paddle Inference predictor
-- `PaddleVideo/configs/recognition/pptsm/v2/`：行为识别模型配置
-- `PaddleVideo/output/ppTSMv2_4_22/`：默认行为识别模型文件
+| 目录 | 作用 |
+| --- | --- |
+| `checkpoints/` | YOLO 权重 |
+| `PaddleVideo/` | PaddleVideo 推理代码和行为识别模型 |
 
-如果你后续要继续做二次部署，建议优先确认这三件事：
+### 3.3 当前启动链路依赖
 
-1. `main.py` 能在当前工作目录直接找到 `config.yaml`
-2. `ultralytics` 使用的是 pip 安装的稳定版，而不是本地 editable 版
-3. `PaddleVideo/output/ppTSMv2_4_22/` 里的模型文件路径与 `config.yaml` 完全一致
+实际启动主程序时，至少要有这些 Python 包：
+
+- `paddlepaddle`
+- `ultralytics`
+- `flask`
+- `requests`
+- `numpy`
+- `pandas`
+- `tqdm`
+- `PyYAML`
+- `Pillow`
+- `scipy`
+- `scikit-image`
+- `decord`
+- `opencv-python-headless` 或 `opencv-python`
+
+另外，容器里通常还需要：
+
+- `libgl1`
+- `libglib2.0-0`
+
+## 4. 说明
+
+如果你是第一次部署，建议按顺序执行：
+
+1. 创建 `test_take` 环境
+2. 安装系统依赖
+3. 安装 Python 依赖
+4. 放好模型文件
+5. 启动 `test.py`
+6. 启动 `main.py`
+7. `curl /behavior_detect/status`
+8. `curl /behavior_detect/confi`
+
+按这个顺序走，一般就能完成部署。
